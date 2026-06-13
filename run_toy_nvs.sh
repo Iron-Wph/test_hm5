@@ -17,9 +17,12 @@ VIS="${VIS:-tensorboard}"
 CONDA_ENV="${CONDA_ENV:-nerf-toy}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 SPLIT_STRATEGY="${SPLIT_STRATEGY:-interleaved}"
+COLMAP_MATCHER="${COLMAP_MATCHER:-}"
+PROCESS_EXTRA_ARGS="${PROCESS_EXTRA_ARGS:-}"
 
 RUN_SETUP=0
 FORCE_PROCESS=0
+CLEAN_PROCESS=0
 RUN_VALIDATION=1
 RUN_TEST=1
 QUICK=0
@@ -38,16 +41,19 @@ Common options:
   --iters N            Training iterations per run. Default: 7000
   --models LIST        Comma-separated models. Default: nerfacto,splatfacto
   --split-strategy S   Frame split strategy: interleaved or sequential. Default: interleaved
+  --colmap-matcher M   Pass --matching-method to ns-process-data, for example sequential or exhaustive.
+  --process-extra "A"  Extra ns-process-data args, passed after built-in args.
   --val-only           Train/evaluate validation split only.
   --test-only          Train/evaluate test split only.
   --skip-train         Only process data, create splits, and summarize existing results.
   --force-process      Re-run ns-process-data even if transforms.json already exists.
+  --clean-process      Remove processed/split data before running ns-process-data.
   -h, --help           Show help.
 
 Environment overrides:
   DATA_ROOT, PROCESSED_DIR, OUTPUTS_DIR, RESULTS_DIR, REPORTS_DIR, LOGS_DIR
   VIDEO_PATH, FRAMES_TARGET, ITERATIONS, MODELS, VIS, CONDA_ENV, PYTHON_BIN
-  SPLIT_STRATEGY
+  SPLIT_STRATEGY, COLMAP_MATCHER, PROCESS_EXTRA_ARGS
 USAGE
 }
 
@@ -96,6 +102,14 @@ while [[ $# -gt 0 ]]; do
       SPLIT_STRATEGY="$2"
       shift 2
       ;;
+    --colmap-matcher)
+      COLMAP_MATCHER="$2"
+      shift 2
+      ;;
+    --process-extra)
+      PROCESS_EXTRA_ARGS="$2"
+      shift 2
+      ;;
     --val-only)
       RUN_VALIDATION=1
       RUN_TEST=0
@@ -111,6 +125,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --force-process)
+      FORCE_PROCESS=1
+      shift
+      ;;
+    --clean-process)
+      CLEAN_PROCESS=1
       FORCE_PROCESS=1
       shift
       ;;
@@ -154,27 +173,76 @@ setup_env() {
 check_env() {
   require_command "$PYTHON_BIN"
   require_command ffmpeg
+  require_command ffprobe
   require_command colmap
   require_command ns-process-data
   require_command ns-train
   require_command ns-eval
 }
 
+video_frame_count() {
+  ffprobe -v error \
+    -select_streams v:0 \
+    -count_frames \
+    -show_entries stream=nb_read_frames \
+    -of default=nokey=1:noprint_wrappers=1 \
+    "$VIDEO_PATH" 2>/dev/null | head -n 1
+}
+
+clean_processed_data() {
+  local target
+
+  mkdir -p "$DATA_ROOT"
+  for target in "$PROCESSED_DIR" "$DATA_ROOT/toy_val_dataset" "$DATA_ROOT/toy_test_dataset"; do
+    [[ -e "$target" ]] || continue
+    case "$(realpath -m "$target")" in
+      "$(realpath -m "$DATA_ROOT")"/*)
+        log "Removing old generated data: $target"
+        rm -rf "$target"
+        ;;
+      *)
+        fail "Refusing to remove path outside DATA_ROOT: $target"
+        ;;
+    esac
+  done
+}
+
 process_video() {
   mkdir -p "$DATA_ROOT" "$OUTPUTS_DIR" "$RESULTS_DIR" "$REPORTS_DIR" "$LOGS_DIR"
   [[ -f "$VIDEO_PATH" ]] || fail "Video not found: $VIDEO_PATH"
+
+  if [[ "$CLEAN_PROCESS" -eq 1 ]]; then
+    clean_processed_data
+  fi
 
   if [[ -f "$PROCESSED_DIR/transforms.json" && "$FORCE_PROCESS" -eq 0 ]]; then
     log "Found existing processed dataset: $PROCESSED_DIR"
     return
   fi
 
+  local total_frames
+  total_frames="$(video_frame_count || true)"
+  if [[ "$total_frames" =~ ^[0-9]+$ && "$FRAMES_TARGET" -ge "$total_frames" ]]; then
+    log "Requested $FRAMES_TARGET frames, but the video has about $total_frames frames. Nerfstudio will extract all frames; for COLMAP, 120-300 sharper/key frames often work better than every frame."
+  fi
+
   log "Processing video with Nerfstudio: $VIDEO_PATH"
-  ns-process-data video \
-    --data "$VIDEO_PATH" \
-    --output-dir "$PROCESSED_DIR" \
-    --num-frames-target "$FRAMES_TARGET" \
-    2>&1 | tee "$LOGS_DIR/ns_process_data.log"
+  local process_cmd=(
+    ns-process-data video
+    --data "$VIDEO_PATH"
+    --output-dir "$PROCESSED_DIR"
+    --num-frames-target "$FRAMES_TARGET"
+  )
+  if [[ -n "$COLMAP_MATCHER" ]]; then
+    process_cmd+=(--matching-method "$COLMAP_MATCHER")
+  fi
+  if [[ -n "$PROCESS_EXTRA_ARGS" ]]; then
+    # shellcheck disable=SC2206
+    local extra_args=( $PROCESS_EXTRA_ARGS )
+    process_cmd+=("${extra_args[@]}")
+  fi
+
+  "${process_cmd[@]}" 2>&1 | tee "$LOGS_DIR/ns_process_data.log"
 }
 
 make_splits() {

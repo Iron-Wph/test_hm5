@@ -49,7 +49,15 @@ def natural_key(path: str) -> list[Any]:
 
 def assign_splits(count: int, strategy: str) -> list[str]:
     if count < 5:
-        raise ValueError("Need at least 5 posed frames to create a 60:20:20 split.")
+        raise ValueError(
+            "Only "
+            f"{count} posed frame(s) were found in transforms.json; at least 5 are required "
+            "to create a 60:20:20 split. This usually means COLMAP failed to recover camera "
+            "poses for the video. Re-process the video with fewer/sharper frames, for example: "
+            "bash run_toy_nvs.sh --video data/toy.mp4 --frames 200 --clean-process --quick. "
+            "If it still fails, try: bash run_toy_nvs.sh --video data/toy.mp4 --frames 120 "
+            "--clean-process --colmap-matcher exhaustive --quick."
+        )
 
     if strategy == "interleaved":
         pattern = ("train", "train", "train", "val", "test")

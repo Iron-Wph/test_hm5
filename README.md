@@ -326,6 +326,52 @@ bash run_toy_nvs.sh --video /absolute/path/to/toy.mp4
 
 ### 10.2 COLMAP 位姿失败
 
+如果终端出现类似信息：
+
+```text
+Can't satisfy requested number of frames. Extracting all frames.
+COLMAP matched 2 images
+COLMAP only found poses for 0.24% of the images. This is low.
+ValueError: Only 2 posed frame(s) were found in transforms.json
+```
+
+含义是：视频虽然抽出了很多图像，但 COLMAP 只成功恢复了极少数图像的相机位姿。后续训练只能使用有位姿的图像，所以脚本无法继续做 `60:20:20` 数据划分。
+
+不要优先把帧数继续加大。对于只有几百帧的视频，传入 `--frames 800` 可能接近“使用所有帧”，会把模糊帧、重复帧、曝光突变帧也全部交给 COLMAP，反而降低匹配质量。
+
+建议先清理旧的处理结果，降低抽帧数量后重跑：
+
+```bash
+bash run_toy_nvs.sh \
+  --video data/toy.mp4 \
+  --frames 200 \
+  --clean-process \
+  --quick
+```
+
+如果仍然只能匹配很少图像，再把帧数降到 120，并尝试 exhaustive matcher：
+
+```bash
+bash run_toy_nvs.sh \
+  --video data/toy.mp4 \
+  --frames 120 \
+  --clean-process \
+  --colmap-matcher exhaustive \
+  --quick
+```
+
+如果当前 Nerfstudio 版本的参数名不同，先查看帮助：
+
+```bash
+ns-process-data video --help
+```
+
+然后把该版本实际支持的参数通过 `--process-extra` 传给 `ns-process-data`：
+
+```bash
+bash run_toy_nvs.sh --video data/toy.mp4 --frames 120 --clean-process --process-extra "这里填实际参数" --quick
+```
+
 常见原因：
 
 ```text
@@ -339,9 +385,10 @@ bash run_toy_nvs.sh --video /absolute/path/to/toy.mp4
 建议：
 
 ```text
-提高抽帧数量：--frames 500
+先把抽帧数量控制在 120-300，而不是直接使用所有帧
 重新拍摄：绕物体一圈，速度稳定，避免大幅运动模糊
 保证背景有一定纹理，帮助 COLMAP 匹配
+避免纯白背景、纯黑背景、强反光和快速转动
 ```
 
 ### 10.3 显存不足
